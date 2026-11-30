@@ -1,3 +1,4 @@
+import { statementLedger } from '../src/lib/card-billing'
 import { repaymentDeadlines } from '../src/lib/repayment-calendar'
 import { expect, test } from '@playwright/test'
 import { dateKey, monthlyOutlook, netWorth } from '../src/lib/financial'
@@ -199,4 +200,14 @@ test('Tracking contributes to Net Worth once and never to spendable cash forecas
   input.accounts[0].current_balance='10205000';
   const period=monthlyOutlook(input,new Date(2026,0,15))[0];
   expect(period.buckets.income.actual).toBe(5000n);expect(period.buckets.expenses.actual).toBe(0n);expect(period.actualNet).toBe(205000n);
+})
+
+test('dated debt corrections reconcile statements without counting as spending or payments', () => {
+  const card = {id:'card',opening_balance:'0'} as Parameters<typeof statementLedger>[0]
+  const corrections=[{date:'2026-10-01',amount:'12221724'},{date:'2026-11-01',amount:'533508'}]
+  const payment={account_id:'bank',destination_account_id:'card',type:'repayment',amount:'2600000',date:'2026-11-30'} as Parameters<typeof statementLedger>[1][0]
+  const october=statementLedger(card,[payment],'2026-10-01','2026-10-31',corrections)
+  expect(october.total).toBe(12221724n)
+  const november=statementLedger(card,[payment],'2026-11-01','2026-11-30',corrections)
+  expect(november).toEqual({previous:12221724n,purchases:0n,payments:2600000n,adjustments:533508n,total:10155232n})
 })

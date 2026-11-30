@@ -184,6 +184,7 @@ pub fn run() {
             reconciliation::get_reconciliation,
             reconciliation::set_transaction_verification,
             reconciliation::finish_reconciliation,
+            reconciliation::adjust_reconciliation_balance,
             accounts::create_account,
             insurance::list_insurance,
             insurance::save_insurance,

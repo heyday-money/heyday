@@ -262,9 +262,12 @@ async fn verify_balances(conn: &mut SqliteConnection) -> Result<(), String> {
             *changes.entry(id).or_default() += i128::from(amount);
         }
     }
+    let corrections: Vec<(String, i64)> = sqlx::query_as("SELECT account_id,amount FROM balance_adjustments").fetch_all(&mut *conn).await.map_err(|_| DATABASE)?;
+    let mut adjustments = BTreeMap::<String, i128>::new();
+    for (id, amount) in corrections { *adjustments.entry(id).or_default() += i128::from(amount); }
     for (id, kind, opening, balance) in accounts {
         let inflow = changes.get(&id).copied().unwrap_or(0);
-        let expected = i128::from(opening)
+        let expected = i128::from(opening) + adjustments.get(&id).copied().unwrap_or(0)
             + if matches!(kind.as_str(), "loan" | "credit_card") {
                 -inflow
             } else {
@@ -1285,6 +1288,7 @@ mod tests {
             .execute(&p)
             .await
             .unwrap();
+        sqlx::query("INSERT INTO balance_adjustments(id,account_id,date,reason,amount) VALUES('opening-correction','card','2026-11-30','Missing starting balance',533508)").execute(&p).await.unwrap();
         enable(&p).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>(

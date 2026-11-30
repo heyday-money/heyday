@@ -62,6 +62,7 @@ pub async fn snapshot(conn: &mut SqliteConnection) -> Result<BillingData, sqlx::
 }
 #[derive(Serialize)]
 pub struct AccountBilling {
+    pub adjustments: Vec<crate::reconciliation::BalanceAdjustment>,
     pub account: crate::accounts::Account,
     pub currency: Option<String>,
     pub billing: BillingData,
@@ -170,8 +171,10 @@ pub async fn account_snapshot(
     .fetch_all(&mut *tx)
     .await
     .map_err(err)?;
+    let adjustments = crate::reconciliation::adjustments(&mut tx, account_id).await?;
     tx.commit().await.map_err(err)?;
     Ok(AccountBilling {
+        adjustments,
         account,
         currency,
         billing,

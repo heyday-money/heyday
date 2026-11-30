@@ -13,7 +13,7 @@ export function metadataTitle(kind: string) {
     'planner-amount': t('Planner amount'), 'debt-amount': t('Debt forecast'), 'installment-amount': t('Installment forecast'),
     cycle: t('Cycle status'), opening: t('Opening cash'), settings: t('Financial settings'), 'card-limit': t('Shared credit limit'),
     statement: t('Card statement'), 'default-history': t('Selective Default'), payoff: t('Loan payoff'),
-    reconciliation: t('Reconciliation history'), verification: t('Transaction verification'),
+    'balance-adjustment': t('Balance adjustment'), reconciliation: t('Reconciliation history'), verification: t('Transaction verification'),
   }
   return labels[kind] ?? t('Financial record')
 }
@@ -51,7 +51,7 @@ export function MetadataDetails({ value, accounts }: { value: SyncMetadata; acco
     amount: t('Amount'), monthly_amount: t('Monthly amount'), schedule_amount: t('Scheduled amount'), credit_limit: t('Credit limit'), principal: t('Principal'), basis_principal: t('Principal before recorded repayments'),
     target: t('Payment target'), minimum: t('Minimum payment'), confirmed_balance: t('Confirmed balance'), opening_balance: t('Opening balance'), balance_change: t('Balance change'),
     date: t('Date'), month: t('Forecast cycle'), start_date: t('Start date'), end_date: t('End date'), due_date: t('Due date'), first_due_date: t('First due date'), first_billing_date: t('First billing date'), borrowing_date: t('Borrowing date'), schedule_start: t('Schedule start'), schedule_end: t('Schedule end'), start_month: t('Start cycle'), end_month: t('End cycle'), completed_at: t('Completed at'), paid_off_on: t('Paid off on'),
-    description: t('Description'), notes: t('Notes'), card_name: t('Card name'), status: t('Status'), type: t('Type'), mode: t('Payment mode'), currency: t('Currency'), period_start_day: t('Period start day'),
+    reason: t('Adjustment reason'), description: t('Description'), notes: t('Notes'), card_name: t('Card name'), status: t('Status'), type: t('Type'), mode: t('Payment mode'), currency: t('Currency'), period_start_day: t('Period start day'),
     is_archived: t('Archived'), is_active: t('Active'), needs_review: t('Needs review'), frequency: t('Frequency'), installment_count: t('Number of installments'), interest_rate: t('Annual interest'), interest_rate_millis: t('Annual interest'),
     managed_via: t('Managed through'), management_url: t('Management link'), logo_mode: t('Logo'), short_name: t('Short name'), bank_code: t('Bank code'), swift_code: t('SWIFT code'), borrowing_kind: t('Borrowing type'), purchase_kind: t('Purchase type'),
     institution_id: t('Institution reference'), provider_id: t('Provider reference'), category_id: t('Category reference'), transaction_category_id: t('Category reference'), transaction_id: t('Transaction reference'), reconciliation_id: t('Reconciliation reference'), installment_id: t('Installment reference'), borrowing_transaction_id: t('Borrowing transaction'), purchase_transaction_id: t('Purchase transaction'), item_id: t('Planner item reference'),

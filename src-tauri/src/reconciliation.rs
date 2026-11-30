@@ -30,6 +30,12 @@ pub async fn finish_reconciliation(
     service::finish_reconciliation(pool.inner(), input).await
 }
 
+#[tauri::command]
+pub async fn adjust_reconciliation_balance(pool: tauri::State<'_, SqlitePool>, input: AdjustBalance) -> Result<Snapshot, String> {
+    let _operation = heyday_core::database::operations::operation()?;
+    service::adjust_balance(pool.inner(), input).await
+}
+
 #[cfg(test)]
 pub async fn read(pool: &SqlitePool, account: &str) -> Result<Snapshot, String> {
     service::read(pool, account).await
@@ -408,6 +414,7 @@ mod tests {
             .unwrap();
         tx.commit().await.unwrap();
         sqlx::raw_sql(include_str!("../../crates/heyday-core/migrations/0002_salary_payments.sql")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(include_str!("../../crates/heyday-core/migrations/0015_balance_adjustments.sql")).execute(&pool).await.unwrap();
         for id in ["bank", "card"] {
             assert_eq!(
                 read(&pool, id).await.unwrap().entries[0].status,

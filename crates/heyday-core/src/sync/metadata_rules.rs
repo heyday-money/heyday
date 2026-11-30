@@ -14,6 +14,9 @@ pub fn validate(v: &Metadata) -> Result<(), String> {
     let f = &v.fields;
     let bad = || Err(UNSAFE.to_string());
     match v.kind.as_str() {
+        "balance-adjustment" => {
+            if number(f, "amount")? == 0 || get(f, "reason")?.trim().is_empty() { return bad(); }
+        }
         "institution" | "provider" => {
             if (get(f, "logo_mode")? == "custom") != optional(f, "logo_asset_id").is_some() {
                 return bad();
@@ -166,7 +169,7 @@ pub async fn dependencies(
             add("institution_id", "metadata:institution");
         }
         "account-logo" | "facility" | "default-history" | "payoff" | "reconciliation"
-        | "debt-amount" => add("account_id", "account"),
+        | "debt-amount" | "balance-adjustment" => add("account_id", "account"),
         "contract" => {
             add("account_id", "metadata:facility");
             add("account_id", "account");
@@ -422,7 +425,7 @@ pub async fn before_delete(
     keys: &[&str],
     _confirmed: bool,
 ) -> Result<(), String> {
-    if s.kind == "settings" || s.kind == "reconciliation" {
+    if s.kind == "settings" || s.kind == "reconciliation" || s.kind == "balance-adjustment" {
         return Err(BLOCKED.into());
     }
     guard_references(conn, &meta::key(s.kind, keys)).await

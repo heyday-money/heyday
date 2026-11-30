@@ -5,7 +5,7 @@ import type { ReconciliationSnapshot, ReconciliationHistory, ReconciliationHisto
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const base = { loan_type: null, institution: null, last_four: null, notes: null, credit_limit: null, statement_day: null, payment_due_day: null, interest_rate_ten_thousandths: null, monthly_installment: null }
-    type State = { accounts: Account[]; transactions: Transaction[]; statuses: Record<string, VerificationEntry['status']>; history: (ReconciliationHistory & { account: string })[]; evidence: ReconciliationHistoryEntry[] }
+    type State = { accounts: Account[]; transactions: Transaction[]; statuses: Record<string, VerificationEntry['status']>; adjustments?: (import('../src/lib/reconciliation').BalanceAdjustment & {account: string})[]; history: (ReconciliationHistory & { account: string })[]; evidence: ReconciliationHistoryEntry[] }
     const transaction = (id: string, type: Transaction['type'], amount: string, description: string, destination: string | null = null): Transaction => ({ id, type, account_id: 'bank', account_name: 'Everyday bank', destination_account_id: destination, destination_account_name: destination ? 'Credit card' : null, amount, description, date: '2026-01-01', payee_id: null, payee_name: null, category_id: null, category_name: null })
     const initial: State = { accounts: [{ ...base, id: 'bank', name: 'Everyday bank', type: 'bank', opening_balance: '10000', current_balance: '6500' }, { ...base, id: 'card', name: 'Credit card', type: 'credit_card', opening_balance: '2000', current_balance: '1500' }, { ...base, id: 'wallet', name: 'TrueMoney', type: 'wallet', opening_balance: '5000', current_balance: '5000' }], transactions: [transaction('groceries', 'expense', '1000', 'Groceries'), transaction('pending', 'expense', '2000', 'Pending purchase'), transaction('transfer', 'repayment', '500', 'Card payment', 'card')], statuses: {}, history: [], evidence: [] }
     const get = (): State => JSON.parse(localStorage.getItem('reconciliation-test') ?? JSON.stringify(initial))
@@ -19,7 +19,7 @@ test.beforeEach(async ({ page }) => {
       })
       const uncleared = entries.filter(e => e.status === 'uncleared').reduce((n, e) => n + BigInt(e.balance_change), 0n)
       const history = state.history.filter(h => h.account === accountId)
-      return { account_id: accountId, name: account.name, account_type: account.type as 'bank' | 'wallet' | 'credit_card', is_archived: false, currency: 'THB', opening_balance: account.opening_balance, working_balance: account.current_balance, cleared_balance: (BigInt(account.current_balance) - uncleared).toString(), uncleared_changes: uncleared.toString(), entries, history, history_entries: state.evidence.filter(e => history.some(h => h.id === e.reconciliation_id)), token: JSON.stringify(state) }
+      return { adjustments: (state.adjustments ?? []).filter(a => a.account === accountId), account_id: accountId, name: account.name, account_type: account.type as 'bank' | 'wallet' | 'credit_card', is_archived: false, currency: 'THB', opening_balance: account.opening_balance, working_balance: account.current_balance, cleared_balance: (BigInt(account.current_balance) - uncleared).toString(), uncleared_changes: uncleared.toString(), entries, history, history_entries: state.evidence.filter(e => history.some(h => h.id === e.reconciliation_id)), token: JSON.stringify(state) }
     }
     Object.defineProperty(window, 'isTauri', { value: true })
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: { invoke: async (command: string, args: { accountId?: string; id?: string; confirmReconciled?: boolean; input?: Record<string, unknown> }) => {
@@ -45,6 +45,16 @@ test.beforeEach(async ({ page }) => {
         case 'list_transaction_options': return { payees: [], categories: [] }
         case 'list_transactions': return state.transactions.map(t => ({ ...t, has_reconciliation_history: state.evidence.some(e => e.transaction_id === t.id) }))
         case 'get_reconciliation': return snapshot(state, accountId)
+        case 'adjust_reconciliation_balance': {
+          const before = snapshot(state, accountId)
+          if (input.expected_token !== before.token) throw 'Account activity changed.'
+          const change = BigInt(String(input.posted_balance)) - BigInt(before.cleared_balance)
+          const account = state.accounts.find(a => a.id === accountId)!
+          account.current_balance = (BigInt(account.current_balance) + change).toString()
+          state.adjustments ??= []
+          state.adjustments.push({id: String(state.adjustments.length), account: accountId, date: String(input.date), reason: String(input.reason), amount: change.toString(), created_at: new Date().toISOString()})
+          put(state); return snapshot(state, accountId)
+        }
         case 'set_transaction_verification': {
           for (const entry of input.entries as { transaction_id: string; expected_status: string }[]) {
             const key = `${accountId}:${entry.transaction_id}`
@@ -285,4 +295,29 @@ test('account page edits account details in place and preserves the reconciliati
   await page.getByRole('button', { name: 'Edit account', exact: true }).click()
   await expect(dialog.getByLabel('Last four digits (optional)')).toHaveValue('0019')
   await expect(dialog.getByLabel('Institution (optional)')).toHaveValue('My bank')
+})
+
+test('a missing starting balance is corrected after clearing the payment without duplicating it', async ({ page }) => {
+  await page.goto('/#/accounts/card')
+  await page.evaluate(() => {
+    const base = { loan_type:null, institution:null,last_four:null,notes:null,credit_limit:null,statement_day:null,payment_due_day:null,interest_rate_ten_thousandths:null,monthly_installment:null }
+    localStorage.setItem('reconciliation-test', JSON.stringify({accounts:[{...base,id:'card',name:'Credit card',type:'credit_card',opening_balance:'0',current_balance:'-2600000'},{...base,id:'bank',name:'Bank',type:'bank',opening_balance:'10000000',current_balance:'7400000'}],transactions:[{id:'payment',type:'repayment',account_id:'bank',account_name:'Bank',destination_account_id:'card',destination_account_name:'Credit card',amount:'2600000',date:'2026-11-30',description:'November payment',payee_id:null,category_id:null}],statuses:{'card:payment':'cleared'},history:[],evidence:[]}))
+  })
+  await page.reload()
+  await page.getByRole('button', {name:'Reconcile',exact:true}).click()
+  await page.getByLabel('Bank posted balance (THB)').fill('101552.32')
+  await page.getByLabel('Adjustment date').fill('2026-11-30')
+  await page.getByLabel('Adjustment reason').fill('Missing starting balance')
+  await expect(page.getByRole('button',{name:'Save balance adjustment'})).toBeDisabled()
+  await expect(page.getByText(/Adjustment:.*127,552.32/)).toBeVisible()
+  await page.getByLabel(/I reviewed posted payments/).check()
+  await page.getByRole('button',{name:'Save balance adjustment'}).click()
+  await expect(page.getByText('Difference: 0.00 THB · Matched')).toBeVisible()
+  await expect(page.getByRole('region',{name:'Balance adjustment history'})).toContainText('Missing starting balance')
+  await page.getByLabel('I have reviewed the starting balance and recorded balance adjustments.').check()
+  await page.getByRole('button',{name:'Finish reconciliation',exact:true}).click()
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('reconciliation-test')!))
+  expect(stored.accounts.find((a: Account) => a.id === 'bank').current_balance).toBe('7400000')
+  expect(stored.accounts.find((a: Account) => a.id === 'card').opening_balance).toBe('0')
+  expect(stored.transactions).toHaveLength(1)
 })
