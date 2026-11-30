@@ -536,6 +536,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let source = database(&directory.path().join("source.db")).await;
         populate(&source).await;
+        sqlx::query("INSERT INTO balance_adjustments(id,account_id,date,reason,amount) VALUES('correction','card','2026-02-14','Missing starting balance',533508)").execute(&source).await.unwrap();
+
         sqlx::raw_sql("INSERT INTO accounts(id,name,type) VALUES('cash','Cash','cash'); INSERT INTO account_logos VALUES('cash','logo')").execute(&source).await.unwrap();
         let expected = contents(&source).await;
         let file = directory.path().join("export.db");
@@ -663,7 +665,7 @@ mod tests {
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT current_balance FROM accounts WHERE id='bank'").fetch_one(&target).await.unwrap(),9007199254740993);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM salary_payments").fetch_one(&target).await.unwrap(),0);
         let history:Vec<i64>=sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version").fetch_all(&target).await.unwrap();
-        assert_eq!(history,vec![1,2,3,4,5,6,7,8,9,10,11,12,13,14]);
+        assert_eq!(history,vec![1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]);
     }
 
     #[tokio::test]
@@ -713,6 +715,7 @@ mod tests {
         sqlx::raw_sql("UPDATE cloud_sync_binding SET financial_enabled=1,income_enabled=1,planner_enabled=1,full_enabled=1; INSERT INTO cloud_sync_pending(id,record_id,revision,request) VALUES(1,'planner-expense-0',1,'{\"savedCiphertext\":\"unchanged\"}');").execute(&pool).await.unwrap();
         let mut before = contents(&pool).await;
         before.push(("account_logos".into(), Vec::new()));
+        before.push(("balance_adjustments".into(), Vec::new()));
         before.push(("tracking_accounts".into(), Vec::new()));
         before.push(("tracking_events".into(), Vec::new()));
         before.push(("tracking_entries".into(), Vec::new()));
@@ -740,7 +743,7 @@ mod tests {
         // Existing migration-8 backups still validate and upgrade in a staged copy.
         let prepared = prepare(&backup).await.unwrap();
         let mut staged = connect(&prepared.directory.path().join("restore.db"),true).await.unwrap();
-        assert_eq!(validate(&mut staged).await.unwrap(),14);
+        assert_eq!(validate(&mut staged).await.unwrap(),15);
         assert_eq!(std::fs::read(&backup).unwrap(),backup_bytes);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM cloud_sync_pending").fetch_one(&mut staged).await.unwrap(),0);
     }

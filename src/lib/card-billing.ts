@@ -5,7 +5,7 @@ export interface CardPaymentPlan { statement_id:string; account_id:string; date:
 export interface CardAllocation { statement_id:string; transaction_id:string; amount:string; date:string }
 export interface CardCoverage { statement_id:string; installment_id:string; date:string }
 export interface CardBillingData { statements:CardStatement[]; plans:CardPaymentPlan[]; allocations:CardAllocation[]; installments:CardCoverage[] }
-export interface AccountBilling { account:Account; currency:string|null; billing:CardBillingData; transactions:Transaction[]; entries:{statement_id:string;transaction_id:string}[]; installments:Installment[] }
+export interface AccountBilling { adjustments?: {date:string;amount:string}[]; account:Account; currency:string|null; billing:CardBillingData; transactions:Transaction[]; entries:{statement_id:string;transaction_id:string}[]; installments:Installment[] }
 export const getCardBilling=(accountId:string)=>invoke<AccountBilling>('get_card_billing',{accountId})
 async function mutate(command:string,args:Record<string,unknown>){await invoke(command,args);for(const name of ['accounts-changed','transactions-changed','plans-changed'])window.dispatchEvent(new Event(name))}
 export const saveCardStatement=(input:Omit<CardStatement,'id'|'needs_review'> & {id:string|null;currency:string;installments:{installment_id:string;date:string}[]})=>mutate('save_card_statement',{input})
@@ -40,9 +40,10 @@ export function draftBillingDates(statementDay:number|null,dueDay:number|null,to
  return {start_date,end_date,due_date}
 }
 export function cardChange(t:Transaction,cardId:string){return t.destination_account_id===cardId?-BigInt(t.amount):t.account_id===cardId?(t.type==='income'?-BigInt(t.amount):BigInt(t.amount)):0n}
-export function statementLedger(account:Account,transactions:Transaction[],start:string,end:string){
+export function statementLedger(account:Account,transactions:Transaction[],start:string,end:string,corrections:{date:string;amount:string}[]=[]){
  let previous=BigInt(account.opening_balance),purchases=0n,payments=0n,adjustments=0n
  for(const t of transactions){const change=cardChange(t,account.id);if(t.date<start)previous+=change;else if(t.date<=end){if(t.type==='expense'&&t.account_id===account.id)purchases+=change;else if(t.destination_account_id===account.id&&(t.type==='transfer'||t.type==='repayment'))payments-=change;else adjustments+=change}}
+ for(const a of corrections){if(a.date<start)previous+=BigInt(a.amount);else if(a.date<=end)adjustments+=BigInt(a.amount)}
  return {previous,purchases,payments,adjustments,total:previous+purchases-payments+adjustments}
 }
 export function spendingCategories(transactions:{type:string;account_id:string;amount:string;date:string;category_name?:string|null;description?:string;id:string}[],cardId:string,start:string,endExclusive:string){

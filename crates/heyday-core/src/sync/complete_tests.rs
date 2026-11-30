@@ -303,6 +303,7 @@ async fn complete_bootstrap_round_trips_every_metadata_kind_and_derived_balances
     crate::services::tracking::create(&a, serde_json::from_value(json!({"name":"Car","subtype":"vehicle","currency":"THB","opening_value":"60000000","opening_date":"2024-01-01"})).unwrap()).await.unwrap();
     crate::services::insurance::save(&a,insurance_draft()).await.unwrap();
     crate::services::insurance::pay(&a,crate::services::insurance::RecordPayment{id:"bootstrap-premium".into(),policy_id:"policy".into(),expected_revision:"1".into(),schedule_id:"schedule".into(),due_date:"2024-02-29".into(),date:"2024-02-29".into(),notes:String::new()}).await.unwrap();
+    sqlx::query("INSERT INTO balance_adjustments(id,account_id,date,reason,amount) VALUES('bootstrap-adjustment','card','2026-11-30','Missing starting balance',500)").execute(&a).await.unwrap();
 
     deliver(&a, &[]).await.unwrap();
     let changes = drain(&a).await;
@@ -898,4 +899,19 @@ async fn insurance_premiums_sync_atomically_retry_reverse_and_conflict(){
  let mut right=insurance_draft();right.expected_revision=Some("3".into());right.schedule=None;right.details.name="Right".into();ins::save(&b,right).await.unwrap();
  deliver(&b,&drain(&a).await).await.unwrap();assert_eq!(ins::list(&b).await.unwrap()[0].details.name,"Right");
  choose(&b,"metadata:insurance:policy","remote").await;assert_eq!(ins::list(&b).await.unwrap()[0].details.name,"Left");assert_clean(&b).await;
+}
+
+#[tokio::test]
+async fn debt_adjustments_sync_once_without_cash_or_expenses() {
+    use crate::services::reconciliation::{read,adjust_balance,AdjustBalance};
+    let a=db(true).await;let b=db(true).await;seed(&a).await;
+    let s=read(&a,"card").await.unwrap();
+    adjust_balance(&a,AdjustBalance{account_id:"card".into(),posted_balance:"10155232".into(),expected_token:s.token,date:"2026-11-30".into(),reason:"Missing starting balance".into()}).await.unwrap();
+    deliver(&b,&drain(&a).await).await.unwrap();assert_clean(&b).await;
+    let remote=read(&b,"card").await.unwrap();assert_eq!(remote.cleared_balance,"10155232");assert_eq!(remote.working_balance,"10159232");assert_eq!(remote.adjustments.len(),1);
+    let s=read(&b,"card").await.unwrap();
+    adjust_balance(&b,AdjustBalance{account_id:"card".into(),posted_balance:"10155000".into(),expected_token:s.token,date:"2026-11-30".into(),reason:"Correction".into()}).await.unwrap();
+    deliver(&a,&drain(&b).await).await.unwrap();assert_clean(&a).await;
+    assert_eq!(read(&a,"card").await.unwrap().cleared_balance,"10155000");
+    assert_eq!(read(&a,"card").await.unwrap().adjustments.len(),2);
 }

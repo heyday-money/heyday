@@ -68,5 +68,10 @@
     "version": 14,
     "file": "0014_insurance.sql",
     "sha384": "a8477cc02360b6783925ffb23a9a2d621f02d0b0b3036276325acd4a3cac23d9ef6b8ed31dc722398ae52db9e43e9a53"
+  },
+  {
+    "version": 15,
+    "file": "0015_balance_adjustments.sql",
+    "sha384": "b3e0e9cd4df90c878033a5373a275eec0b73ebcea45c7d4e876d6c23177354c264f226788d0233a0d5c4769f1981443a"
   }
 ]

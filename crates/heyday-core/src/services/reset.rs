@@ -34,6 +34,7 @@ pub const DATA_TABLES: &[&str] = &[
     "transaction_verifications",
     "reconciliation_entries",
     "reconciliations",
+    "balance_adjustments",
     "planner_amounts",
     "planner_income_amounts",
     "planner_deduction_amounts",

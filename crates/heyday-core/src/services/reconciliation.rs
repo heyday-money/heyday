@@ -37,6 +37,18 @@ pub struct HistoryEntry {
     pub kind: String,
     pub balance_change: String,
 }
+#[derive(Serialize, sqlx::FromRow)]
+pub struct BalanceAdjustment {
+    pub id: String,
+    pub date: String,
+    pub reason: String,
+    pub amount: String,
+    pub created_at: String,
+}
+pub async fn adjustments(conn: &mut SqliteConnection, account: &str) -> Result<Vec<BalanceAdjustment>, String> {
+    sqlx::query_as("SELECT id,date,reason,CAST(amount AS TEXT) amount,created_at FROM balance_adjustments WHERE account_id=? ORDER BY date DESC,created_at DESC,id DESC")
+        .bind(account).fetch_all(conn).await.map_err(|e| e.to_string())
+}
 #[derive(Serialize)]
 pub struct Snapshot {
     pub account_id: String,
@@ -52,6 +64,7 @@ pub struct Snapshot {
     pub history: Vec<History>,
     pub history_entries: Vec<HistoryEntry>,
     pub token: String,
+    pub adjustments: Vec<BalanceAdjustment>,
 }
 
 pub async fn snapshot(conn: &mut SqliteConnection, id: &str) -> Result<Snapshot, String> {
@@ -115,6 +128,7 @@ pub async fn snapshot(conn: &mut SqliteConnection, id: &str) -> Result<Snapshot,
         history,
         history_entries,
         token: String::new(),
+        adjustments: adjustments(conn, id).await?,
     };
     // The comparison includes every participating entry, status and completed history.
     // It is opaque to the client, and is always reconstructed inside the save transaction.
@@ -269,4 +283,102 @@ pub async fn before_delete(
         mark_review(conn, transaction, None).await?;
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustBalance {
+    pub account_id: String,
+    pub posted_balance: String,
+    pub expected_token: String,
+    pub date: String,
+    pub reason: String,
+}
+// Compare against posted/cleared activity, preserving pending entries and opening balance.
+pub async fn adjust_balance(pool: &SqlitePool, input: AdjustBalance) -> Result<Snapshot, String> {
+    let posted = input.posted_balance.parse::<i64>().map_err(|_| "Enter a posted balance within the supported range.")?;
+    let reason = input.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 200 { return Err("Enter an adjustment reason of up to 200 characters.".into()); }
+    if !crate::transactions::valid_date(&input.date) { return Err("Enter a valid adjustment date.".into()); }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let current = snapshot(&mut tx, &input.account_id).await?;
+    let legacy_sync: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cloud_sync_binding WHERE financial_enabled=1 AND full_enabled=0)").fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if legacy_sync { return Err("Enable complete financial sync before recording balance adjustments on this connected account.".into()); }
+
+    if current.is_archived || !matches!(current.account_type.as_str(), "credit_card" | "loan") {
+        return Err("Choose an active credit card or loan account.".into());
+    }
+    if current.token != input.expected_token { return Err("Account activity or verification changed. Refresh and review the adjustment before saving.".into()); }
+    let today: String = sqlx::query_scalar("SELECT date('now','localtime')").fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if input.date > today { return Err("Adjustments cannot be dated in the future.".into()); }
+    // This comparison is to all posted activity, not a historical statement cutoff.
+    if current.entries.iter().any(|e| e.status != "uncleared" && e.date > input.date) {
+        return Err("The adjustment date must include all cleared transactions. Use the latest posted balance.".into());
+    }
+    if current.adjustments.iter().any(|a| a.date > input.date) {
+        return Err("The adjustment date cannot precede an existing balance adjustment.".into());
+    }
+    let cleared = current.cleared_balance.parse::<i128>().map_err(|e| e.to_string())?;
+    let change = i64::try_from(i128::from(posted) - cleared).map_err(|_| "Adjustment is outside the supported range.")?;
+    if change == 0 { return Err("The balance already matches. No adjustment is needed.".into()); }
+    sqlx::query("INSERT INTO balance_adjustments(id,account_id,date,reason,amount) VALUES(lower(hex(randomblob(16))),?,?,?,?)")
+        .bind(&input.account_id).bind(&input.date).bind(reason).bind(change).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    let result = snapshot(&mut tx, &input.account_id).await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod adjustment_tests {
+    use super::*;
+    async fn db() -> SqlitePool {
+        let p = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        crate::database::MIGRATOR.run(&p).await.unwrap();
+        sqlx::raw_sql("UPDATE settings SET currency='THB'; INSERT INTO accounts(id,name,type,opening_balance,current_balance,loan_type) VALUES('card','Card','credit_card',0,0,NULL),('bank','Bank','bank',10000000,10000000,NULL),('loan','Loan','loan',0,0,'personal_loan');").execute(&p).await.unwrap(); p
+    }
+    fn input(s: &Snapshot, target: &str) -> AdjustBalance { AdjustBalance { account_id:s.account_id.clone(), posted_balance:target.into(), expected_token:s.token.clone(), date:"2026-11-30".into(), reason:"Missing starting balance".into() } }
+    #[tokio::test]
+    async fn zero_start_payment_pending_and_correction_are_not_income_or_expense() {
+        let p=db().await;
+        let mut tx=p.begin().await.unwrap();
+        crate::transactions::insert_in_connection(&mut tx, crate::transactions::NewTransaction {kind:"repayment".into(),account_id:"bank".into(),destination_account_id:Some("card".into()),amount:"2600000".into(),date:"2026-11-30".into(),description:"Payment".into(),currency:"THB".into(),payee_id:None,category_id:None,income_source_id:None,cleared_account_ids:vec!["card".into(),"bank".into()] }).await.unwrap();
+        tx.commit().await.unwrap();
+        let s=read(&p,"card").await.unwrap();
+        assert_eq!(s.cleared_balance,"-2600000");
+        let corrected=adjust_balance(&p,input(&s,"10155232")).await.unwrap();
+        assert_eq!(corrected.opening_balance,"0"); assert_eq!(corrected.working_balance,"10155232");
+        assert_eq!(corrected.adjustments[0].amount,"12755232");
+        assert_eq!(read(&p,"bank").await.unwrap().working_balance,"7400000");
+        assert_eq!(corrected.entries.len(),1);
+        assert!(adjust_balance(&p,input(&s,"10155232")).await.is_err());
+        assert!(adjust_balance(&p,input(&corrected,"10155232")).await.is_err());
+        let done=finish(&p,Finish{account_id:"card".into(),posted_balance:"10155232".into(),expected_token:corrected.token,confirm_opening_balance:true}).await.unwrap();
+        let fixed=adjust_balance(&p,input(&done,"10155000")).await.unwrap();
+        assert_eq!(fixed.adjustments.len(),2);assert!(fixed.history[0].needs_review);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM transactions WHERE type IN ('income','expense')").fetch_one(&p).await.unwrap(),0);
+    }
+    #[tokio::test]
+    async fn rejects_invalid_stale_archived_wrong_type_and_overflow() {
+        let p=db().await; let s=read(&p,"loan").await.unwrap();
+        let mut bad=input(&s,"100");bad.reason=" ".into();assert!(adjust_balance(&p,bad).await.is_err());
+        let mut bad=input(&s,"100");bad.date="2026-02-30".into();assert!(adjust_balance(&p,bad).await.is_err());
+        let mut bad=input(&s,"100");bad.date="9999-01-01".into();assert!(adjust_balance(&p,bad).await.is_err());
+        assert!(adjust_balance(&p,input(&read(&p,"bank").await.unwrap(),"100")).await.is_err());
+        let a=adjust_balance(&p,input(&s,"9223372036854775807")).await.unwrap();
+        assert!(adjust_balance(&p,input(&a,"-2")).await.is_err());
+        assert_eq!(read(&p,"loan").await.unwrap().adjustments.len(),1);
+        sqlx::query("UPDATE accounts SET is_archived=1 WHERE id='loan'").execute(&p).await.unwrap();
+        assert!(adjust_balance(&p,input(&read(&p,"loan").await.unwrap(),"1")).await.is_err());
+    }
+    #[tokio::test]
+    async fn pending_entries_remain_separate_and_loan_credits_are_supported() {
+        let p=db().await;
+        let mut tx=p.begin().await.unwrap();
+        crate::transactions::insert_in_connection(&mut tx,crate::transactions::NewTransaction {kind:"expense".into(),account_id:"card".into(),destination_account_id:None,amount:"50000".into(),date:"2026-11-30".into(),description:"Pending".into(),currency:"THB".into(),payee_id:None,category_id:None,income_source_id:None,cleared_account_ids:vec![]}).await.unwrap();tx.commit().await.unwrap();
+        let a=adjust_balance(&p,input(&read(&p,"card").await.unwrap(),"10155232")).await.unwrap();
+        assert_eq!(a.cleared_balance,"10155232");assert_eq!(a.working_balance,"10205232");assert_eq!(a.uncleared_changes,"50000");
+        let a=adjust_balance(&p,input(&read(&p,"loan").await.unwrap(),"-1000")).await.unwrap();assert_eq!(a.working_balance,"-1000");
+        crate::services::reset::clear_data(&p,"DELETE ALL DATA").await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM balance_adjustments").fetch_one(&p).await.unwrap(),0);
+    }
 }

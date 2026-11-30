@@ -35,6 +35,7 @@ pub struct Child {
 // Suffix ?: nullable; types: id, name, text:N, int:min:max, money, signed,
 // date, month, enum:a|b, logo (content hash), path, url, timestamp, png, hash.
 pub const SPECS: &[Spec] = &[
+    Spec{kind:"balance-adjustment",table:"balance_adjustments",keys:"id",columns:"id=id,account_id=id,date=date,reason=text:200,amount=signed,created_at=timestamp",children:&[]},
     Spec{kind:"insurance",table:"insurance_policies",keys:"id",columns:"id=id,payload=text:1500000",children:&[]},
     Spec{kind:"tracking",table:"tracking_accounts",keys:"account_id",columns:"account_id=id,payload=text:1500000",children:&[]},
     Spec{kind:"logo",table:"logo_assets",keys:"content_hash",columns:"content_hash=hash,mime_type=enum:image/png,width=int:1:128,height=int:1:128,data=png",children:&[]},
